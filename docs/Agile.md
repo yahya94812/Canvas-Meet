@@ -15,6 +15,4 @@
 ## Phase 2:(Advanced Features)
 - images in canvas
 - file sharing in chat
-- Multiple pages
-- Export canvas
 - Export chat

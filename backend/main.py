@@ -1,17 +1,32 @@
 """
 Live Excalidraw sync backend (prototype - no auth).
 
-Single global room: every connected client receives every other
-client's ExcalidrawElement[] the moment they change something.
+Protocol (mirrors excalidraw-room):
+  Client -> Server
+    { "type": "SCENE_UPDATE",  "elements": ExcalidrawElement[] }   # only CHANGED elements
+    { "type": "MOUSE_LOCATION", "pointer": {x,y}, "button": "up"|"down",
+      "selectedElementIds": {...} }
 
-Run:
-    pip install -r requirements.txt
-    uvicorn main:app --reload --port 8000
+  Server -> Client
+    { "type": "INIT", "clientId": str, "color": str }              # sent once, on connect
+    { "type": "SCENE_INIT", "elements": ExcalidrawElement[] }       # full snapshot for late joiners
+    { "type": "SCENE_UPDATE", "elements": [...], "senderId": str }  # relayed delta
+    { "type": "MOUSE_LOCATION", "clientId": str, "color": str,
+      "pointer": {...}, "button": ..., "selectedElementIds": {...} }
+    { "type": "USER_LEFT", "clientId": str }
+
+The server keeps a canonical element store (id -> element) purely so a
+brand-new client can be caught up with SCENE_INIT. It never rewrites or
+re-derives deltas -- it just reconciles incoming deltas into its store
+(last-write-wins by version/versionNonce) and relays the *original*
+delta payload to everyone else untouched.
 """
 
 import json
 import logging
-from typing import Set
+import uuid
+from itertools import cycle
+from typing import Dict, Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,7 +36,6 @@ logger = logging.getLogger("live-excalidraw")
 
 app = FastAPI(title="Live Excalidraw Backend")
 
-# Prototype only: wide-open CORS since there's no auth layer yet.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -30,44 +44,80 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+CURSOR_COLORS = [
+    "#f94144", "#f3722c", "#f9c74f", "#90be6d",
+    "#43aa8b", "#577590", "#277da1", "#9b5de5",
+]
+
+
+def should_discard_remote(local: dict, remote: dict) -> bool:
+    """True if the remote element is stale and should NOT overwrite local."""
+    local_version = local.get("version", 0)
+    remote_version = remote.get("version", 0)
+    if local_version > remote_version:
+        return True
+    if local_version == remote_version:
+        # Deterministic tie-break so every client (and the server)
+        # converges on the same winner: lower versionNonce wins.
+        return local.get("versionNonce", 0) < remote.get("versionNonce", 0)
+    return False
+
+
+class Client:
+    def __init__(self, ws: WebSocket, client_id: str, color: str):
+        self.ws = ws
+        self.id = client_id
+        self.color = color
+
 
 class ConnectionManager:
-    """Tracks connected websockets and broadcasts scene updates."""
-
     def __init__(self) -> None:
-        self.active_connections: Set[WebSocket] = set()
-        # Keep the last known scene so brand-new clients can be
-        # brought up to date immediately on connect.
-        self.last_elements: list = []
+        self.clients: Dict[WebSocket, Client] = {}
+        self.color_cycle = cycle(CURSOR_COLORS)
+        # Canonical merged scene, keyed by element id, for late joiners.
+        self.scene: Dict[str, dict] = {}
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket) -> Client:
         await websocket.accept()
-        self.active_connections.add(websocket)
-        logger.info("Client connected. Total: %d", len(self.active_connections))
+        client = Client(websocket, str(uuid.uuid4()), next(self.color_cycle))
+        self.clients[websocket] = client
+        logger.info("Client %s connected. Total: %d", client.id, len(self.clients))
 
-        # Send current scene state to the newly joined client.
-        if self.last_elements:
+        await websocket.send_text(
+            json.dumps({"type": "INIT", "clientId": client.id, "color": client.color})
+        )
+        if self.scene:
             await websocket.send_text(
-                json.dumps({"type": "sync", "elements": self.last_elements})
+                json.dumps({"type": "SCENE_INIT", "elements": list(self.scene.values())})
             )
+        return client
 
-    def disconnect(self, websocket: WebSocket) -> None:
-        self.active_connections.discard(websocket)
-        logger.info("Client disconnected. Total: %d", len(self.active_connections))
+    def disconnect(self, websocket: WebSocket) -> Optional[Client]:
+        client = self.clients.pop(websocket, None)
+        if client:
+            logger.info("Client %s disconnected. Total: %d", client.id, len(self.clients))
+        return client
 
-    async def broadcast(self, message: str, sender: WebSocket) -> None:
-        """Send message to every client except the one that sent it."""
-        stale: Set[WebSocket] = set()
-        for connection in self.active_connections:
-            if connection is sender:
+    def merge_into_scene(self, elements: list) -> None:
+        for el in elements:
+            el_id = el.get("id")
+            if el_id is None:
+                continue
+            existing = self.scene.get(el_id)
+            if existing is None or not should_discard_remote(existing, el):
+                self.scene[el_id] = el
+
+    async def broadcast(self, message: str, sender_ws: WebSocket) -> None:
+        stale = []
+        for ws in list(self.clients.keys()):
+            if ws is sender_ws:
                 continue
             try:
-                await connection.send_text(message)
+                await ws.send_text(message)
             except Exception:
-                stale.add(connection)
-
-        for conn in stale:
-            self.disconnect(conn)
+                stale.append(ws)
+        for ws in stale:
+            self.disconnect(ws)
 
 
 manager = ConnectionManager()
@@ -75,36 +125,57 @@ manager = ConnectionManager()
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    await manager.connect(websocket)
+    client = await manager.connect(websocket)
     try:
         while True:
             raw = await websocket.receive_text()
-
             try:
                 payload = json.loads(raw)
             except json.JSONDecodeError:
-                logger.warning("Received non-JSON payload, ignoring.")
                 continue
 
-            # Expected payload shape from client:
-            # { "type": "update", "elements": ExcalidrawElement[] }
-            if payload.get("type") == "update":
-                elements = payload.get("elements", [])
-                manager.last_elements = elements
+            msg_type = payload.get("type")
 
-                # Re-broadcast as-is to every other connected client.
+            if msg_type == "SCENE_UPDATE":
+                elements = payload.get("elements", [])
+                if not elements:
+                    continue
+                manager.merge_into_scene(elements)
                 await manager.broadcast(
-                    json.dumps({"type": "update", "elements": elements}),
-                    sender=websocket,
+                    json.dumps(
+                        {"type": "SCENE_UPDATE", "elements": elements, "senderId": client.id}
+                    ),
+                    sender_ws=websocket,
+                )
+
+            elif msg_type == "MOUSE_LOCATION":
+                await manager.broadcast(
+                    json.dumps(
+                        {
+                            "type": "MOUSE_LOCATION",
+                            "clientId": client.id,
+                            "color": client.color,
+                            "pointer": payload.get("pointer"),
+                            "button": payload.get("button"),
+                            "selectedElementIds": payload.get("selectedElementIds"),
+                            "username": payload.get("username"),
+                        }
+                    ),
+                    sender_ws=websocket,
                 )
 
     except WebSocketDisconnect:
-        manager.disconnect(websocket)
-    except Exception as exc:
-        logger.exception("Unexpected websocket error: %s", exc)
-        manager.disconnect(websocket)
+        pass
+    except Exception:
+        logger.exception("Unexpected websocket error")
+    finally:
+        left = manager.disconnect(websocket)
+        if left:
+            await manager.broadcast(
+                json.dumps({"type": "USER_LEFT", "clientId": left.id}), sender_ws=websocket
+            )
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "clients": len(manager.active_connections)}
+    return {"status": "ok", "clients": len(manager.clients), "elements": len(manager.scene)}
