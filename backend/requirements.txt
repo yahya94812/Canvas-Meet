@@ -1,5 +1,10 @@
 fastapi
 uvicorn[standard]
+pydantic-settings
+pydantic[email]
+python-jose[cryptography]
+httpx
+
 websockets
 
 livekit-api
