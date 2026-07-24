@@ -1,0 +1,26 @@
+# Keep the backend image lean — never copy these into the build context.
+.venv/
+venv/
+env/
+__pycache__/
+*.py[codz]
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local env / secrets — injected at runtime via environment or docker-compose.
+.env
+.env.*
+!.env.example
+
+# Scratch / test files not needed in the image.
+tmp/
+*.log
+
+# Editor / OS cruft.
+.vscode/
+.idea/
+.DS_Store

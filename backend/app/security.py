@@ -22,6 +22,18 @@ def create_access_token(user_id: str, extra_claims: dict | None = None) -> str:
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
+def create_invite_token(room_id: str, admin_email: str) -> str:
+    """Issue a JWT used inside the shareable invite link."""
+    to_encode = {
+        "sub": admin_email,
+        "room_id": room_id,
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=settings.JWT_INVITE_EXPIRE_MINUTES),
+        "iat": datetime.now(timezone.utc),
+        "type": "invite",
+    }
+    return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
 def decode_access_token(token: str) -> dict:
     try:
         payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
@@ -32,6 +44,16 @@ def decode_access_token(token: str) -> dict:
             detail="Invalid or expired token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def decode_invite_token(token: str) -> dict:
+    payload = decode_access_token(token)
+    if payload.get("type") != "invite":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid invite token",
+        )
+    return payload
 
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)) -> str:

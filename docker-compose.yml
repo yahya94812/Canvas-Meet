@@ -1,0 +1,36 @@
+# Canvas-Meet — full local stack via Docker Compose.
+#
+# The backend runs in a container. Redis and LiveKit are expected to be
+# EXTERNAL managed services (Redis Cloud, LiveKit Cloud) — pass their
+# connection details via a .env file at the repo root or environment vars.
+#
+# Usage:
+#   cp .env.example .env      # then edit with your real secrets
+#   docker compose up --build
+#
+# The frontend is a static SPA deployed to Vercel (see frontend/vercel.json),
+# so it is NOT included here. Run `npm run dev` or deploy to Vercel separately.
+
+services:
+  backend:
+    build: ./backend
+    container_name: canvas-meet-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    # To override any value from .env for this deployment, add it under
+    # `environment:` below, e.g.:
+    #   environment:
+    #     GOOGLE_REDIRECT_URI: https://your-frontend.vercel.app/auth/callback
+    #     CORS_ORIGINS: '["https://your-frontend.vercel.app"]'
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    # Redis and LiveKit are external — no internal service definitions needed.
+    # The backend reaches them over the public network using REDIS_URL and
+    # LIVEKIT_URL from the .env file.

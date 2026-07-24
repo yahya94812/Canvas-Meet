@@ -7,7 +7,7 @@ export default function Callback() {
   const [searchParams] = useSearchParams();
   const [error, setError] = useState(null);
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, setPendingIntent } = useAuth();
   const hasRun = useRef(false); // guard against React StrictMode double-invoke
 
   useEffect(() => {
@@ -16,6 +16,7 @@ export default function Callback() {
 
     const code = searchParams.get("code");
     const googleError = searchParams.get("error");
+    const state = searchParams.get("state");
 
     if (googleError) {
       setError(`Google sign-in was cancelled or failed: ${googleError}`);
@@ -27,19 +28,22 @@ export default function Callback() {
       return;
     }
 
+    // Persist the intent so the Home page can resume the original action.
+    if (state) setPendingIntent(state);
+
     exchangeGoogleCode(code)
       .then(({ access_token, user }) => {
         login(access_token, user);
-        navigate("/dashboard", { replace: true });
+        navigate("/", { replace: true });
       })
       .catch((err) => setError(err.message));
-  }, [searchParams, login, navigate]);
+  }, [searchParams, login, navigate, setPendingIntent]);
 
   if (error) {
     return (
       <div style={styles.wrap}>
         <p style={styles.error}>{error}</p>
-        <a href="/login">Back to login</a>
+        <a href="/">Back to home</a>
       </div>
     );
   }

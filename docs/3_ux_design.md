@@ -1,191 +1,142 @@
 > **Purpose:** Design the user experience, including user flows, wireframes, navigation, screen layouts, and interaction patterns before implementation.
 
-# 3_ux_design
+# 3 — UX Design
 
-# 1. Home Page (/ landing page)
+## 3.1 Overview
 
-## Popups (3 Types)
+Canvas-Meet has three screens and a small set of modal popups. The experience is intentionally minimal: a landing page, a callback handler, and the room itself. All real-time interaction happens inside the room.
 
-**1. Auth Popup**
-- Shown when login is required
-- Contains a "Continue with Google" button
-- On success, closes and resumes whatever action triggered it
+## 3.2 Information architecture
 
-**2. Join Room Popup**
-- Shown when the user clicks "Join Room" (and is already logged in, or has just logged in)
-- Contains:
-  - A field/placeholder to enter the **Joining URL**
-  - A "Join" action to proceed into the room using that URL
+```
+/ (Home)            ── landing: create / join a room, login/logout
+/auth/callback      ── Google OAuth redirect target (invisible to user)
+/join?token=...     ── deep link into a room (auto-joins)
+/meet/:roomId       ── the live room (protected route)
+```
 
-**3. Create Room Popup**
-- Shown when the user clicks "Create Room" (and is already logged in, or has just logged in)
-- Contains:
-  - A text field with placeholder "Enter room name"
-  - A **"Generate Link"** button — generates a shareable joining link/URL for the room
-  - A **"Join"** button — when clicked, redirects the user directly into the room using the generated link
+## 3.3 Home page (`/`)
 
----
+### Layout
 
-## Home Screen Layout
+```
+┌─────────────────────────────────────────────┐
+│ [Join Room] [Create Room]      [Login/Logout]│
+├─────────────────────────────────────────────┤
+│  Hero text: "Share ideas in real time"       │
+│  + demo video placeholder                    │
+├─────────────────────────────────────────────┤
+│  [Join Room]   ←→   join instructions        │
+├─────────────────────────────────────────────┤
+│  create description   ←→   [Create Room]     │
+└─────────────────────────────────────────────┘
+```
 
-### Header
-- **Left side:** "Join Room" and "Create Room" buttons
-- **Right side:** "Login" button (becomes "Logout" after authentication, with the logged-in user's email shown below it)
+- **Header left:** "Join Room" and "Create Room" buttons.
+- **Header right:** "Login" button (becomes "Logout" + user email after auth).
+- **Content rows** pair a call-to-action with a short explanation.
 
-### Content
+### Popups (3 types)
 
-**Row 1**
-- Left: Introduction / hero text
-- Right: Demo video placeholder
+| Popup | Trigger | Contents |
+|-------|---------|----------|
+| **Auth Popup** | Any action requiring login when not authenticated | "Continue with Google" button; resumes the original action after login |
+| **Join Room Popup** | "Join Room" click (when authenticated) | A field to paste the invite link; "Join" button |
+| **Create Room Popup** | "Create Room" click (when authenticated) | Room-name field → "Generate Link" → shows invite link + "Copy link" + "Join" |
 
-**Row 2**
-- Left: "Join Room" button
-- Right: Supporting content/instructions related to joining a room
+### Intent resume
 
-**Row 3**
-- Left: Description of the "Create Room" process
-- Right: "Create Room" button
+If a user triggers an action while logged out, the **intent** ("join" or "create") is remembered (OAuth `state` param + `localStorage`). After Google redirects back, the correct popup re-opens automatically.
 
----
+## 3.4 Authentication flow
 
-## Authentication Flow (Login button in header)
-1. Clicking "Login" opens the **Auth Popup**
-2. On successful Google login → user redirected back to home screen
-3. Header updates:
-   - "Logout" button replaces "Login"
-   - User's email displayed below the Logout button
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant H as Home
+    participant G as Google
+    participant B as Backend
+    U->>H: Click "Create Room" (logged out)
+    H->>G: Redirect to Google consent (state="create")
+    G->>H: Redirect to /auth/callback?code=...&state=create
+    H->>B: POST /auth/google {code}
+    B->>G: Exchange code → access token
+    B->>G: Fetch userinfo
+    B->>H: { access_token, user }
+    H->>H: Store token + resume intent → open Create Room popup
+```
 
----
+## 3.5 Join flows
 
-## Join Room Flow (header or content — identical behavior)
+### Manual join (popup)
+1. User clicks "Join Room" → popup appears.
+2. User pastes the invite link → clicks "Join".
+3. Frontend extracts the token, calls `POST /rooms/join-request`, then navigates to `/meet/:roomId`.
 
-**If NOT logged in:**
-1. **Auth Popup** appears
-2. User completes "Continue with Google"
-3. On success → redirected to home screen
-4. System remembers original intent = "Join Room"
-5. **Join Room Popup** automatically appears
-6. User enters the Joining URL → clicks Join → enters the room
+### Direct join-link flow (`/join?token=...`)
+1. User opens a shared link.
+2. If logged in: auto-join immediately.
+3. If logged out: Auth Popup → after login, auto-join resumes.
 
-**If already logged in:**
-1. **Join Room Popup** appears directly
-2. User enters the Joining URL → clicks Join → enters the room
+### Waiting for approval
+- A non-admin who just requested to join sees a **"Waiting for approval"** screen with a ⏳ icon and a "Leave waiting room" button.
+- Once the admin approves, the user enters the room automatically (no manual refresh).
 
----
+## 3.6 Room screen (`/meet/:roomId`)
 
-## Create Room Flow (header or content — identical behavior)
+### Layout
 
-**If NOT logged in:**
-1. **Auth Popup** appears
-2. User completes "Continue with Google"
-3. On success → redirected to home screen
-4. System remembers original intent = "Create Room"
-5. **Create Room Popup** automatically appears
-6. User enters a room name → clicks "Generate Link" (link is created/shared) → clicks "Join" → redirected into the newly created room
+```
+┌──────────────────────────────────────────────┐
+│ 🎨 Room Name   [AV: live] [👥 N] [Admin] [☰]  │  ← top bar
+├────────────────────────────────┬─────────────┤
+│                                │  Sidebar     │
+│   [Spotlight video if pinned]   │  (video /    │
+│                                │   chat /     │
+│        Whiteboard (Excalidraw)  │   perms)     │
+│                                │              │
+│                                │              │
+│  [🎤][📹][🖥️]      [End call]  │  [tabs]      │
+└────────────────────────────────┴─────────────┘
+```
 
-**If already logged in:**
-1. **Create Room Popup** appears directly
-2. Same steps: enter room name → Generate Link → Join → redirected into the room
+- **Top bar:** room name, AV status badge, participant count, admin badge, sidebar toggle.
+- **Main area:** optional pinned spotlight video, the whiteboard, and call controls.
+- **Sidebar:** tabbed — Video / Chat / Permissions (admin only).
+- **Call controls:** mic toggle, camera toggle, screen-share toggle, end call.
 
----
+### AV status badge states
 
-## Direct Join-Link Flow (user arrives via a shared joining URL)
+| State | Label | Color |
+|-------|-------|-------|
+| Disconnected | `AV: off` | muted |
+| Connecting / signalReconnecting | `AV: connecting…` | amber |
+| Connected | `AV: live` | green |
+| Connected, no cam/mic permission | `AV: live (no cam/mic)` | amber |
+| Reconnecting | `AV: reconnecting…` | amber |
+| Error | `AV: error` | red |
 
-**If already logged in:**
-1. Joining URL is auto-filled (equivalent to the Join Room Popup being pre-filled)
-2. "Join" is automatically triggered — no manual click needed
+### Interaction patterns
 
-**If NOT logged in:**
-1. **Auth Popup** appears first
-2. After successful Google login, the Joining URL auto-fills
-3. "Join" is automatically triggered — no manual click needed
-   *(since the user arrived via a join link, intent is inferred and manual URL entry is skipped)*
+- **Canvas:** draw with Excalidraw tools; remote cursors appear as colored arrows with a name label.
+- **Canvas disabled:** a banner reads "Canvas editing is disabled for you" and Excalidraw is in view-only mode.
+- **Video tile:** double-click to pin to the spotlight; click the ▴/▾ button to toggle pin.
+- **Chat:** press Enter to send; disabled state shows "Chat is disabled for you".
+- **Permissions (admin):** toggle icons per participant (✏️ 🎤 📹 💬); ✕ removes a participant.
 
----
+## 3.7 Error & empty states
 
-## Key Consistency Rules
-- Join Room and Create Room buttons behave identically whether clicked from the **header** or the **content section**
-- After any login interruption (Auth Popup), the UI resumes the user's original intended action — showing the Join Room Popup or Create Room Popup automatically — rather than leaving the user stranded on the home screen
-- Manual join (button → Join Room Popup → enter URL) and direct-link join (arriving via shared URL) both work, with direct-link join simply skipping the manual URL entry step
+| Scenario | Treatment |
+|----------|-----------|
+| Room not found / fetch error | Centered error message + "Back home" button |
+| Room still loading | "Loading room…" centered |
+| Kicked | Alert "You were removed from the room." → redirect home |
+| No chat messages | Centered 💬 + "No chat messages yet" |
+| No video participants | Empty grid (tiles render as avatars) |
 
+## 3.8 Accessibility notes
 
----
-
-# Meet Page (/meet)
-
-    1. shared whiteboard canvas (for drawing + writing)
-    2. live audio + live video;
-    3. real time messaging
-    4. admin controls permissions of who can have editing canvas, audio, video and messaging rights 
-
-# Meet Page (/meet)
-
-## Overall Layout
-- Full-screen call interface divided into two main areas:
-  - **Left/main area:** Shared whiteboard canvas + call controls
-  - **Right sidebar:** Single tabbed panel (Video / Chat / Permissions)
-
----
-
-## Top Bar
-- Room name on the left
-- Participant count on the right
-- Admin badge shown next to participant count, visible only if the current user is admin
-
----
-
-## Main Area (Left)
-
-**Whiteboard canvas**
-- Occupies the primary, largest space on the page
-- Uses ready-made react whiteboard **component** : Excalidraw
-- All participants with canvas-edit permission can draw/write here in real time
-
-**Spotlight video (when a tile is expanded)**
-- When a participant's video tile is expanded (see Video tab below), it appears as a larger spotlight view above or alongside the canvas
-- Shows the participant's name label and a minimize icon to return it to the grid
-- Active speaker can auto-spotlight; manual pin by any user overrides auto-switching
-
-**Call controls bar**
-- Fixed at the bottom of the main area, always visible
-- Icons: mute/unmute mic, camera on/off, screen share, end call (end call visually distinct — red/danger styled)
-
----
-
-## Right Sidebar (Tabbed Panel)
-
-**Structure**
-- One panel, fixed position, with a tab strip at the bottom (icon + label per tab)
-- Tabs: **Video**, **Chat**, **Permissions** (Permissions tab admin-only)
-- Only one tab's content shows at a time; active tab is visually highlighted (accent color + top border indicator)
-- Panel header is consistent across tabs: tab title on the left, close (X) button on the right
-- Closing the panel (X) hides the sidebar entirely, giving the whiteboard canvas full width
-
-**Tab 1 — Video**
-- Header: "Participants"
-- Grid of participant video tiles (thumbnail size)
-- Hovering a tile reveals an expand icon; clicking it (or double-clicking the tile) promotes that participant to the spotlight view in the main area
-- Spotlighted tile shows a minimize icon to return it to the grid
-
-**Tab 2 — Chat**
-- Header: "In-call messages"
-- Empty state: illustration + "No chat messages yet" text, centered
-- Populated state: scrollable message list, most recent at the bottom
-- Message input field pinned to the bottom of the panel with a send icon
-
-**Tab 3 — Permissions** *(visible only to admin)*
-- Header: "Permissions"
-- List of participants, each row showing:
-  - Avatar (initials) + name
-  - Individual toggle icons: canvas edit, audio, video, chat — accent-colored when granted, muted/slashed icon when revoked
-  - Remove-user icon at the end of the row
-- Admin can grant/revoke any permission per participant independently, or remove them from the call
-
----
-
-## Access & Behavior Rules
-- **Non-admin participants:** see only the Chat and Video tabs; Permissions tab is not rendered
-- **Admin participants:** see all three tabs, including Permissions
-- Switching tabs swaps panel content in place — panel size and position stay fixed
-- Permission changes made by admin apply in real time to the affected participant (e.g., revoking canvas-edit immediately disables their drawing tools)
-- Canvas, audio, video, and chat access for each participant is governed by the permission state set here — a participant without a given permission has that control disabled/hidden in the main UI (e.g., no mic icon interaction if audio is revoked)
+- Modal close buttons have `aria-label="Close"`.
+- Disabled controls use `cursor: not-allowed` + reduced opacity.
+- Video tiles are keyboard-focusable pin buttons with `title` tooltips.
+- Color is never the sole indicator (icons + text labels accompany permissions toggles).
