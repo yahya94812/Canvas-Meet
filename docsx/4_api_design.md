@@ -1,12 +1,5 @@
 - Fastapi directory structure
-backend/
-    main.py
-    app/
-        routes/
-                __init__.py
-                auth.py
-                other routes...
-        helper modules... 
+
 
 # OAuth flow
 1. login/

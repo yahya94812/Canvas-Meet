@@ -8,3 +8,5 @@ httpx
 websockets
 
 livekit-api
+
+redis
